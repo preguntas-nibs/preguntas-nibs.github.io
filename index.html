@@ -567,12 +567,17 @@ for (const evento of ['pointerdown', 'scroll', 'keydown']) {
 const quieta = () => Date.now() - ultimoToque > 3500;
 
 // Pone `lista` al día reutilizando los elementos que ya existen.
-function sincronizar(lista, preguntas, comparar, crear, actualizar, forzarOrden) {
+// Las que ya estaban conservan su puesto; las que llegan van al final, o donde les toca con `entranEnSuLugar`.
+function sincronizar(lista, preguntas, comparar, crear, actualizar, { forzarOrden, entranEnSuLugar } = {}) {
   const previos = new Map([...lista.children].map((li, i) => [li.dataset.id, { li, i }]));
-  const orden = preguntas.slice().sort(comparar);
+  let orden = preguntas.slice().sort(comparar);
   if (!forzarOrden && !quieta()) {
-    const lugar = p => (previos.has(p.id) ? previos.get(p.id).i : Infinity);
-    orden.sort((a, b) => (lugar(a) === lugar(b) ? 0 : lugar(a) - lugar(b)));
+    const llegan = orden.filter(p => !previos.has(p.id));
+    orden = orden.filter(p => previos.has(p.id)).sort((a, b) => previos.get(a.id).i - previos.get(b.id).i);
+    llegan.forEach(p => {
+      const lugar = entranEnSuLugar ? orden.findIndex(otra => comparar(p, otra) < 0) : -1;
+      orden.splice(lugar < 0 ? orden.length : lugar, 0, p);
+    });
   }
   const siguen = new Set(orden.map(p => p.id));
   previos.forEach(({ li }, id) => { if (!siguen.has(id)) li.remove(); });
@@ -745,8 +750,8 @@ function publico() {
       total.textContent = activas.length ? plural(activas.length, 'pregunta', 'preguntas') : 'Aún no hay preguntas';
       pista.textContent = !activas.length ? (mesa.abierta ? 'Escribe la primera.' : '')
         : votos.mios.size ? '' : 'Toca el círculo para votar por las que quieres escuchar.';
-      sincronizar(lista, activas, enCursoPrimero, crear, actualizar, forzarOrden);
-      sincronizar(respondidas, listas, porVotos, crear, actualizar, forzarOrden);
+      sincronizar(lista, activas, enCursoPrimero, crear, actualizar, { forzarOrden });
+      sincronizar(respondidas, listas, porVotos, crear, actualizar, { forzarOrden });
       tituloRespondidas.textContent = 'Ya respondidas (' + listas.length + ')';
       cajaRespondidas.hidden = !listas.length;
     },
@@ -861,7 +866,7 @@ function pantalla() {
       siguen.hidden = !actual || !cola.length;
       invitacion.hidden = Boolean(actual) || cola.length > 0 || !estado.preguntas;
 
-      sincronizar(lista, cola, porVotosDelServidor, crear, actualizar, true);
+      sincronizar(lista, cola, porVotosDelServidor, crear, actualizar, { forzarOrden: true });
       // Solo se ven las que caben enteras.
       const fondo = lista.offsetTop + lista.clientHeight + 1;
       for (const li of lista.children) li.classList.toggle('fuera', li.offsetTop + li.offsetHeight > fondo);
@@ -1019,7 +1024,7 @@ function moderar() {
           (li, p) => {
             ponerCifra(li.firstChild, p.votos);
             li.querySelector('.texto').textContent = p.texto;
-          }, forzarOrden);
+          }, { forzarOrden, entranEnSuLugar: true });
       }
       // Si una fila se corrió recién, su próximo toque no vale: quizás iba para la pregunta que estaba ahí antes.
       for (const li of panel.querySelectorAll('li')) {
