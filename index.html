@@ -193,6 +193,8 @@
   .grupo.curso { padding: 1rem 1.1rem .3rem; border-radius: 14px; background: var(--dia-velo); }
   .grupo.curso li { border-top: 0; background: none; }
   .grupo.curso .texto { font-size: 1.3rem; }
+  .grupo.curso .nada, .grupo.curso li { min-height: 6rem; } /* siempre ocupa lo mismo, para que la lista no salte bajo el dedo */
+  .grupo.curso .nada { padding-top: .4rem; color: var(--bruma); }
   .entrar { max-width: 22rem; margin: 18vh auto 0; padding: 0 1.1rem; display: grid; gap: .9rem; }
   .entrar input { width: 100%; margin-top: .35rem; padding: .7rem .8rem; border: 1px solid rgba(185, 200, 216, .45); border-radius: 10px; background: transparent; }
 
@@ -256,7 +258,7 @@ const sinMovimiento = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // de cada envío y Apps Script no sabe responder esa consulta previa.
 async function api(datos) {
   const corte = new AbortController();
-  const tope = setTimeout(() => corte.abort(), 25000);
+  const tope = setTimeout(() => corte.abort(), datos.accion && datos.accion !== 'moderacion' ? 25000 : 12000); // las consultas se repiten solas
   try {
     const opciones = { signal: corte.signal, credentials: 'omit', cache: 'no-store' };
     const r = datos.accion
@@ -326,7 +328,7 @@ function recibir(nuevo) {
   estado = porMesa[nuevo.mesa];
   mesaId = nuevo.mesa;
   if (nuevo.hecho > votos.confirmado.t) votos.contados = new Set(votos.confirmado.ids);
-  soltarParches();
+  if (Date.now() > reflejo.vence) reflejo.parches.clear();
   pintar();
 }
 
@@ -362,37 +364,39 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('hashchange', () => location.reload());
 
 /* ---------- Cambios de moderación que aún no confirma el servidor ----------
- * Se aplican encima de cada estado que llega, hasta que el servidor los trae incluidos. Así quien modera ve su cambio al
- * instante, y también la pantalla de la sala si está abierta en el mismo navegador (se avisan por BroadcastChannel).
+ * Se ponen encima de cada estado que llega, y cada uno se quita solo cuando el servidor confirma ese mismo cambio. Así quien
+ * modera ve lo suyo al instante. Las otras ventanas del mismo navegador, como la pantalla de la sala, copian sus cambios.
  */
 
-const parches = new Map(); // id de pregunta → { mesa, estado, hasta }
+const parches = new Map(); // id de pregunta → { mesa, estado }, en el orden en que se tocaron
+const reflejo = { parches: new Map(), vence: 0 }; // los de la ventana de moderación, vistos desde otra ventana
 const canal = 'BroadcastChannel' in window ? new BroadcastChannel('encuentro') : null;
 
-// Las preguntas de la mesa que se está viendo, con los parches puestos.
-const preguntas = () => (estado.preguntas || []).map(p => (parches.has(p.id) ? { ...p, estado: parches.get(p.id).estado } : p));
+// Las preguntas de la mesa que se está viendo, con los cambios puestos.
+const preguntas = () => (estado.preguntas || []).map(p => {
+  const cambio = parches.get(p.id) || reflejo.parches.get(p.id);
+  return cambio ? { ...p, estado: cambio.estado } : p;
+});
 
-function parchar(id, nuevo, ms) {
-  const poner = (cual, valor) => parches.set(cual, { mesa: estado.mesa, estado: valor, hasta: Date.now() + ms });
+function parchar(id, nuevo) {
+  const poner = (cual, valor) => {
+    parches.delete(cual);
+    parches.set(cual, { mesa: estado.mesa, estado: valor });
+  };
   // Una sola en pantalla: la que estaba pasa a respondida, igual que en el servidor.
   if (nuevo === 'en pantalla') preguntas().filter(p => p.estado === nuevo && p.id !== id).forEach(p => poner(p.id, 'respondida'));
   poner(id, nuevo);
 }
 
-function soltarParches() {
-  const reales = new Map((estado.preguntas || []).map(p => [p.id, p.estado]));
-  parches.forEach((parche, id) => {
-    const confirmado = parche.mesa === estado.mesa && (!reales.has(id) || reales.get(id) === parche.estado);
-    if (confirmado || Date.now() > parche.hasta) parches.delete(id);
-  });
-}
-
 if (canal) {
   canal.onmessage = ({ data }) => {
-    if (!estado || data.mesa !== estado.mesa) return;
-    if (data.deshacer) parches.clear();
-    else parchar(data.id, data.estado, 30000); // las órdenes se guardan de a una: varias seguidas tardan
-    pintar();
+    if (!estado) return;
+    reflejo.parches = new Map(data.parches);
+    reflejo.vence = Date.now() + 60000; // por si cierran la ventana de moderación a medio camino
+    const nuevo = data.confirmado;
+    if (!nuevo || nuevo.mesa !== estado.mesa) pintar();
+    else if (vista.modera) recibir(nuevo);
+    else recibir({ ...nuevo, preguntas: nuevo.preguntas.filter(p => ['visible', 'en pantalla', 'respondida'].includes(p.estado)) });
   };
 }
 
@@ -873,13 +877,13 @@ function pantalla() {
 
 function moderar() {
   let clave = leer('clave', '');
-  let recepcion = null;        // lo recién elegido en "Recibir preguntas nuevas", hasta que el servidor lo confirme
-  let cola = Promise.resolve(); // las órdenes salen de a una, en el orden en que se dieron
+  const recepcion = new Map(); // mesa → lo recién elegido en "Recibir preguntas nuevas", hasta que el servidor lo confirme
+  let enviando = false;
 
   const nav = h('nav', { class: 'mesas', 'aria-label': 'Mesas' });
   const recibe = h('input', { type: 'checkbox', onchange: () => {
-    recepcion = { mesa: estado.mesa, abierta: recibe.checked };
-    ordenar({ accion: 'recibir', ...recepcion }, () => { recepcion = null; });
+    recepcion.set(estado.mesa, { abierta: recibe.checked });
+    despachar();
   } });
   const aviso = h('p', { class: 'aviso error', role: 'status', hidden: true });
   const GRUPOS = [
@@ -891,7 +895,8 @@ function moderar() {
   ].map(([nombre, titulo, filtro, acciones]) => {
     const encabezado = h('h2');
     const lista = h('ol');
-    return { titulo, filtro, acciones, encabezado, lista, caja: h('section', { class: 'grupo ' + nombre }, encabezado, lista) };
+    const nada = nombre === 'curso' && h('p', { class: 'nada' }, 'Nada por ahora. La sala ve el QR y las más votadas.');
+    return { titulo, filtro, acciones, encabezado, lista, nada, caja: h('section', { class: 'grupo ' + nombre }, encabezado, nada, lista) };
   });
   const panel = h('main', { class: 'moderar', hidden: true },
     h('h1', {}, 'Moderación'), nav,
@@ -912,27 +917,68 @@ function moderar() {
 
   // El cambio se ve al instante aquí y en la pantalla (si está en este mismo navegador), y se guarda por detrás.
   function marcar(id, destino) {
-    const mesa = estado.mesa;
-    parchar(id, destino, 60000);
-    if (canal) canal.postMessage({ mesa, id, estado: destino });
+    parchar(id, destino);
+    avisarVentanas();
     pintar();
-    ordenar({ accion: 'marcar', mesa, id, estado: destino }, () => {
-      parches.clear();
-      if (canal) canal.postMessage({ mesa, deshacer: true });
-    });
+    despachar();
   }
 
-  function ordenar(datos, deshacer) {
+  function avisarVentanas(confirmado) {
+    if (canal) canal.postMessage({ parches: [...parches], confirmado });
+  }
+
+  // Va un envío a la vez. Si siguen tocando mientras tanto, todo eso sale junto en el siguiente y solo con el último valor de
+  // cada pregunta: los pasos intermedios no hacen fila ni desfilan después por la pantalla de la sala.
+  async function despachar() {
+    if (enviando) return;
+    enviando = true;
     aviso.hidden = true;
-    cola = cola.then(() => apiInsistente({ clave, ...datos })).then(nuevo => {
-      if (nuevo.mesa === mesaId) recibir(nuevo);
-    }, e => {
-      deshacer();
-      if (e.codigo === 'clave') return sinClave(e.message);
+    try {
+      while (parches.size || recepcion.size) await enviarOrden(recepcion.size ? ordenDeRecepcion() : ordenDeCambios());
+    } finally {
+      enviando = false;
+    }
+  }
+
+  async function enviarOrden({ orden, listo }) {
+    let nuevo;
+    try {
+      nuevo = await apiInsistente({ clave, ...orden });
+    } catch (e) {
+      listo();
+      if (e.codigo === 'clave') {
+        parches.clear();
+        recepcion.clear();
+        avisarVentanas();
+        return sinClave(e.message);
+      }
       aviso.hidden = false;
       aviso.textContent = e.definitivo ? e.message : 'No se pudo guardar el último cambio. Inténtalo de nuevo.';
-      pintar();
-    });
+      avisarVentanas();
+      return pintar();
+    }
+    listo();
+    avisarVentanas(nuevo);
+    if (nuevo.mesa === mesaId) recibir(nuevo);
+  }
+
+  function ordenDeRecepcion() {
+    const [mesa, eleccion] = [...recepcion][0];
+    return {
+      orden: { accion: 'recibir', mesa, abierta: eleccion.abierta },
+      listo: () => { if (recepcion.get(mesa) === eleccion) recepcion.delete(mesa); },
+    };
+  }
+
+  function ordenDeCambios() {
+    const mesa = [...parches.values()][0].mesa;
+    const lote = [...parches].filter(([, p]) => p.mesa === mesa);
+    const cambios = lote.map(([id, p]) => [id, p.estado]);
+    const [id, destino] = cambios[cambios.length - 1]; // la versión anterior de Codigo.gs solo entiende un cambio: el último
+    return {
+      orden: { accion: 'marcar', mesa, cambios, id, estado: destino },
+      listo: () => lote.forEach(([cual, p]) => { if (parches.get(cual) === p) parches.delete(cual); }), // si la tocaron de nuevo, sigue pendiente
+    };
   }
 
   function sinClave(mensaje) {
@@ -947,6 +993,7 @@ function moderar() {
 
   return {
     cada: 2.5,
+    modera: true,
     sinClave,
     pedir: mesa => (clave ? api({ accion: 'moderacion', clave, mesa }) : Promise.reject(Object.assign(new Error(''), { codigo: 'clave' }))),
     pintar(forzarOrden) {
@@ -955,14 +1002,13 @@ function moderar() {
       panel.hidden = false;
       document.title = 'Moderación';
       pintarMesas(nav);
-      const { abierta } = mesaActual();
-      if (recepcion && (recepcion.mesa !== estado.mesa || recepcion.abierta === abierta)) recepcion = null;
-      recibe.checked = recepcion ? recepcion.abierta : abierta;
+      recibe.checked = (recepcion.get(estado.mesa) || mesaActual()).abierta;
 
       const todas = preguntas();
       for (const g of GRUPOS) {
         const suyas = todas.filter(g.filtro);
-        g.caja.hidden = !suyas.length;
+        g.caja.hidden = !suyas.length && !g.nada;
+        if (g.nada) g.nada.hidden = suyas.length > 0;
         g.encabezado.textContent = suyas.length > 1 ? `${g.titulo} (${suyas.length})` : g.titulo;
         sincronizar(g.lista, suyas, porVotosDelServidor,
           p => h('li', {}, h('b'), h('div', {}, h('p', { class: 'texto' }), pie(p)),
