@@ -1,0 +1,998 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<script>
+  // Pega aquí la URL de tu aplicación web de Apps Script (la que termina en /exec).
+  const API = 'https://script.google.com/macros/s/AKfycbxLkBeXbWtaWoBCNLg3k7Rpv58QTmM-2jgpZFG7rXR5i85ZeJDZaOdcFFpq2yomfY0CRA/exec';
+</script>
+<!--
+  Un solo archivo, tres vistas según el final del enlace:
+    (nada)      público: preguntar y votar
+    #pantalla   para proyectar en la sala: las más votadas, la pregunta en curso y el QR
+    #moderar    para quien modera (pide la clave de la pestaña Config)
+-->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07142b">
+<meta name="robots" content="noindex">
+<title>Preguntas para la mesa</title>
+<meta property="og:title" content="Preguntas para la mesa">
+<meta property="og:description" content="Deja tu pregunta y vota por las que quieres escuchar. 3.er Encuentro de Estimulación Cerebral No Invasiva, 7 y 8 de enero de 2027.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14.5' fill='%2307142b' stroke='%2329bdc8' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23dca30e' stroke='%23f4f4f2' stroke-width='2.5'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Outfit:wght@500;600&display=swap">
+<style>
+  :root {
+    /* Colores del sitio del encuentro */
+    --noche: #07142b;
+    --hielo: #f4f4f2;
+    --bruma: #b9c8d8;
+    --linea: rgba(185, 200, 216, .2);
+    --dia: #29bdc8;                      /* jueves: turquesa */
+    --dia-velo: rgba(41, 189, 200, .13);
+    --dia-linea: rgba(41, 189, 200, .6);
+    --titulos: Outfit, "DM Sans", system-ui, sans-serif;
+  }
+  body[data-dia="1"] {                   /* viernes: dorado */
+    --dia: #dca30e;
+    --dia-velo: #10233f;
+    --dia-linea: rgba(220, 163, 14, .65);
+  }
+
+  /* Registrados como color, el cambio de turquesa a dorado entre un día y otro es gradual */
+  @property --dia { syntax: '<color>'; inherits: true; initial-value: #29bdc8; }
+  @property --dia-velo { syntax: '<color>'; inherits: true; initial-value: rgba(41, 189, 200, .13); }
+  @property --dia-linea { syntax: '<color>'; inherits: true; initial-value: rgba(41, 189, 200, .6); }
+  body { transition: --dia .5s, --dia-velo .5s, --dia-linea .5s; }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  * { margin: 0; }
+  html { color-scheme: dark; -webkit-text-size-adjust: 100%; }
+  body { background: var(--noche); color: var(--hielo); font: 400 1rem/1.5 "DM Sans", system-ui, sans-serif; }
+  body.cargando::before { content: "Cargando preguntas…"; position: fixed; inset: 0; display: grid; place-items: center; color: var(--bruma); }
+  body.cargando main { visibility: hidden; }
+  h1, h2 { font-family: var(--titulos); font-weight: 600; text-wrap: balance; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; padding: 0; }
+  ol { list-style: none; padding: 0; }
+  li { position: relative; z-index: 0; background: var(--noche); } /* con fondo, para que al cruzarse no se encimen los textos */
+  :focus-visible { outline: 3px solid var(--hielo); outline-offset: 3px; }
+  [hidden] { display: none !important; }
+
+  /* ---------- Piezas compartidas ---------- */
+
+  .mesas { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .mesas button { display: flex; align-items: center; gap: .65rem; padding: .7rem .25rem .8rem 0; text-align: left; border-bottom: 3px solid var(--linea); color: var(--bruma); font-size: .9rem; line-height: 1.25; transition: color .3s, border-color .3s; }
+  .mesas b { font: 600 2.5rem/1 var(--titulos); letter-spacing: -.02em; opacity: .55; transition: color .3s, opacity .3s; }
+  .mesas button[aria-current] { border-color: var(--dia); color: var(--hielo); }
+  .mesas button[aria-current] b { color: var(--dia); opacity: 1; }
+
+  .texto { font: 500 1.125rem/1.35 var(--titulos); overflow-wrap: anywhere; }
+  .pie { display: flex; flex-wrap: wrap; gap: 0 .9rem; margin-top: .3rem; font-size: .9rem; color: var(--bruma); }
+  .pie .para { color: var(--dia); }
+  .pie .mia { color: var(--hielo); font-weight: 700; }
+
+  .principal { min-height: 48px; padding: .6rem 1.3rem; border-radius: 10px; background: var(--dia); color: var(--noche); font: 600 1.05rem/1.2 var(--titulos); transition: transform .12s, opacity .2s; }
+  .principal:active, .acciones button:active { transform: scale(.96); }
+  .principal:disabled { opacity: .6; cursor: progress; }
+  .aviso { color: var(--bruma); }
+  .aviso.error { color: #ffb4a8; }
+
+  .conexion { position: fixed; inset: auto 0 0; padding: .6rem 1rem calc(.6rem + env(safe-area-inset-bottom)); background: #3a2a05; color: #ffe3a1; text-align: center; font-size: .95rem; }
+
+  /* ---------- Público ---------- */
+
+  .publico { position: relative; max-width: 680px; margin: 0 auto; padding: 1.1rem 1.1rem 5rem; }
+  .evento { color: var(--bruma); font-size: .9rem; line-height: 1.35; max-width: 21rem; text-wrap: balance; }
+  .publico .mesas { margin-top: .9rem; }
+  .publico h1 { margin-top: 1.1rem; font-size: 1.6rem; line-height: 1.15; }
+  .modera { margin-top: .35rem; color: var(--bruma); font-size: .95rem; }
+
+  /* Los anillos del campo de estimulación, motivo gráfico del encuentro */
+  .cielo { position: absolute; inset: 0 0 auto; height: 100px; overflow: hidden; pointer-events: none; } /* recorta los anillos para que no ensanchen la página */
+  .anillos { position: absolute; top: -84px; right: -64px; width: 168px; color: var(--dia); opacity: .5; }
+
+  .redactar { margin-top: 1.4rem; padding: 1rem; border-radius: 14px; background: var(--dia-velo); }
+  .redactar label { display: block; font-weight: 700; }
+  .redactar .campo { width: 100%; margin-top: .35rem; padding: .7rem .8rem; border: 1px solid rgba(185, 200, 216, .45); border-radius: 10px; background: var(--noche); font-weight: 400; }
+  .redactar textarea { display: block; resize: vertical; min-height: 3.1rem; line-height: 1.4; }
+  .redactar .campo::placeholder { color: #8fa3ba; opacity: 1; }
+  .redactar .campo:focus-visible { outline: 2px solid var(--dia); outline-offset: 0; }
+  .extra { display: grid; gap: .9rem; margin-top: .9rem; }
+  .enviar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  .enviar output { color: var(--bruma); font-size: .9rem; font-variant-numeric: tabular-nums; }
+  .redactar .aviso { margin-top: .7rem; }
+
+  .cinta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem 1rem; margin-top: 2rem; }
+  .cinta h2 { font-size: 1.25rem; }
+  .orden { display: flex; gap: 1.1rem; }
+  .orden button { padding: .5rem 0; color: var(--bruma); border-bottom: 2px solid transparent; transition: color .2s, border-color .2s; }
+  .orden button[aria-pressed="true"] { color: var(--hielo); border-color: var(--dia); }
+  .pista { color: var(--bruma); font-size: .95rem; }
+
+  .publico li { display: grid; grid-template-columns: 58px 1fr; gap: 1rem; padding: 1.05rem 0; border-top: 1px solid var(--linea); scroll-margin: 40vh 0; }
+  .publico li::before { content: ""; position: absolute; z-index: -1; inset: 0 -.6rem; border-radius: 14px; background: var(--dia-velo); opacity: 0; transition: opacity .5s; }
+  .publico li.actual::before { opacity: 1; }
+  .publico .lista { margin-top: .7rem; }
+  .ahora { color: var(--dia); font-weight: 700; font-size: .95rem; margin-bottom: .15rem; }
+
+  .voto { position: relative; display: grid; justify-items: center; align-content: start; gap: .3rem; font-size: .8rem; color: var(--bruma); }
+  .voto b { position: relative; display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%; border: 2px solid var(--dia-linea); color: var(--hielo); font: 600 1.25rem/1 var(--titulos); font-variant-numeric: tabular-nums; transition: background-color .15s, color .15s, transform .12s; }
+  .voto:active b { transform: scale(.92); }
+  .voto[aria-pressed="true"] { color: var(--dia); font-weight: 700; }
+  .voto[aria-pressed="true"] b { background: var(--dia); color: var(--noche); border-color: var(--noche); box-shadow: 0 0 0 2px var(--dia); }
+  .voto b::before, .voto b::after { content: ""; position: absolute; inset: -4px; border: 2px dotted var(--dia); border-radius: 50%; opacity: 0; pointer-events: none; }
+  .voto.pulso b::before { animation: onda .7s ease-out; }
+  .voto.pulso b::after { animation: onda .7s .14s ease-out; }
+  @keyframes onda { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(1.75); } }
+
+  details { margin-top: 1.6rem; }
+  summary { cursor: pointer; padding: .6rem 0; color: var(--bruma); font-weight: 700; }
+  .publico details .texto { font-size: 1.02rem; color: var(--bruma); }
+  .publico details .voto b { width: 40px; height: 40px; font-size: 1rem; border-color: var(--linea); }
+
+  /* ---------- Pantalla de la sala ---------- */
+
+  .pantalla { height: 100vh; height: 100dvh; padding: 2.6vw 3.6vw; display: grid; grid-template: auto 1fr / 1fr 21vw; gap: 2vw 4vw; overflow: hidden; }
+  .pantalla header { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3vw; }
+  .pantalla h1 { font-size: 2.5vw; line-height: 1.12; }
+  .pantalla .mesas { display: flex; gap: 1.6vw; }
+  .pantalla .mesas button { gap: .8vw; padding: 0 0 .5vw; font-size: 1.2vw; border-bottom-width: .28vw; }
+  .pantalla .mesas b { font-size: 4.6vw; }
+  .pantalla .mesas button:not([aria-current]) { opacity: .6; }
+  .pantalla .mesas:not(.varias) button:not([aria-current]) span { display: none; }
+
+  .cuerpo { min-height: 0; display: flex; flex-direction: column; }
+  .pantalla .lista { flex: 1; min-height: 0; }
+  .pantalla li { display: grid; grid-template-columns: 7.4vw 1fr; align-items: center; gap: 1.8vw; padding: 1vw 0; border-top: 1px solid var(--linea); }
+  .pantalla .texto { font-size: 2.25vw; line-height: 1.22; text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .pantalla .pie { margin-top: .4vw; font-size: 1.35vw; gap: 0 1.6vw; }
+  .pantalla li.fuera { visibility: hidden; }
+  .nodo { width: 7.4vw; height: 7.4vw; color: var(--dia); overflow: visible; }
+  .nodo > * { transform-box: fill-box; transform-origin: center; transition: opacity .5s; }
+  .onda { opacity: 0; }
+  .nodo text { font: 600 28px/1 var(--titulos); fill: var(--noche); text-anchor: middle; dominant-baseline: central; }
+
+  .en-curso { position: relative; z-index: 2; padding: 0 0 2.4vw; background: var(--noche); } /* al crecer, tapa a las filas que se corren */
+  .en-curso .texto { font-size: var(--talla, 4vw); line-height: 1.12; font-weight: 600; -webkit-line-clamp: 8; }
+  .en-curso .pie { margin-top: 1.1vw; font-size: 2vw; }
+  .en-curso .pie .para { font-weight: 700; }
+  .siguen { font-size: 1.5vw; color: var(--bruma); padding-bottom: .7vw; }
+  .con-curso li { grid-template-columns: 5vw 1fr; padding: .7vw 0; }
+  .con-curso li .texto { font-size: 1.7vw; -webkit-line-clamp: 2; }
+  .con-curso li .nodo { width: 5vw; height: 5vw; }
+  .con-curso li .pie { font-size: 1.15vw; margin-top: .2vw; }
+
+  .unirse { position: relative; z-index: 3; align-self: start; text-align: center; }
+  .qr { display: block; padding: 1.1vw; background: #fff; border-radius: 1vw; }
+  .qr svg { display: block; width: 100%; height: auto; }
+  .unirse strong { display: block; margin-top: 1.1vw; font: 600 1.75vw/1.2 var(--titulos); text-wrap: balance; }
+  .unirse p { margin-top: .5vw; font-size: 1.2vw; line-height: 1.35; color: var(--bruma); overflow-wrap: anywhere; }
+  .unirse .enlace { font-size: 1.4vw; color: var(--hielo); }
+  .invitacion { font: 500 3vw/1.25 var(--titulos); color: var(--bruma); max-width: 20ch; padding-top: 3vw; }
+
+  /* ---------- Moderación ---------- */
+
+  .moderar { max-width: 940px; margin: 0 auto; padding: 1.2rem 1.1rem 5rem; }
+  .moderar h1 { font-size: 1.5rem; line-height: 1.2; }
+  .moderar .mesas { margin-top: 1rem; }
+  .barra { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1.4rem; margin: 1rem 0 .4rem; }
+  .barra label { display: flex; align-items: center; gap: .6rem; min-height: 44px; cursor: pointer; }
+  .barra input { width: 1.25rem; height: 1.25rem; accent-color: var(--dia); }
+  .barra a { color: var(--dia); }
+  .grupo { margin-top: 1.5rem; }
+  .grupo h2 { font-size: 1.15rem; padding-bottom: .5rem; }
+  .moderar li { display: grid; grid-template-columns: 2.6rem 1fr auto; gap: .4rem 1rem; align-items: center; padding: .85rem 0; border-top: 1px solid var(--linea); }
+  .moderar li > b { font: 600 1.35rem/1 var(--titulos); color: var(--dia); text-align: right; font-variant-numeric: tabular-nums; }
+  .moderar .texto { font-size: 1.05rem; }
+  .acciones { display: flex; flex-wrap: wrap; gap: .5rem; }
+  .acciones button { min-height: 44px; padding: .4rem .9rem; border: 1px solid rgba(185, 200, 216, .45); border-radius: 10px; font-weight: 500; }
+  .acciones button.clave { background: var(--dia); border-color: var(--dia); color: var(--noche); font-weight: 700; }
+  .espera li:not(:first-child) .clave { background: none; border-color: rgba(185, 200, 216, .45); color: inherit; }
+  .grupo.curso { padding: 1rem 1.1rem .3rem; border-radius: 14px; background: var(--dia-velo); }
+  .grupo.curso li { border-top: 0; background: none; }
+  .grupo.curso .texto { font-size: 1.3rem; }
+  .entrar { max-width: 22rem; margin: 18vh auto 0; padding: 0 1.1rem; display: grid; gap: .9rem; }
+  .entrar input { width: 100%; margin-top: .35rem; padding: .7rem .8rem; border: 1px solid rgba(185, 200, 216, .45); border-radius: 10px; background: transparent; }
+
+  @media (max-width: 640px) {
+    .moderar li { grid-template-columns: 2.2rem 1fr; }
+    .moderar .acciones { grid-column: 2; }
+  }
+  @media (min-width: 700px) {
+    .publico { padding-top: 2rem; }
+    .publico h1 { font-size: 2.1rem; }
+    .anillos { right: 0; }
+    .extra { grid-template-columns: 1fr 1fr; }
+    .enviar { grid-column: 1 / -1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<noscript>Esta página necesita JavaScript para mostrar las preguntas y recibir votos.</noscript>
+<script>
+/* ---------- Utilidades ---------- */
+
+// Crea un elemento. El texto entra siempre como nodo de texto, nunca como HTML: lo que escribe el público
+// se muestra tal cual y no puede ejecutar nada.
+function h(etiqueta, props, ...hijos) {
+  const e = document.createElement(etiqueta);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...hijos.filter(x => x != null && x !== false));
+  return e;
+}
+
+// En navegación privada el almacenamiento puede fallar: ahí todo dura lo que dure la pestaña abierta.
+const memoria = {};
+function leer(clave, porDefecto) {
+  try {
+    const v = localStorage.getItem('encuentro.' + clave);
+    return v ? JSON.parse(v) : porDefecto;
+  } catch (e) {
+    return clave in memoria ? memoria[clave] : porDefecto;
+  }
+}
+function guardar(clave, valor) {
+  memoria[clave] = valor;
+  try { localStorage.setItem('encuentro.' + clave, JSON.stringify(valor)); } catch (e) { /* queda en memoria */ }
+}
+
+const nuevoId = () => 'p' + Array.from(crypto.getRandomValues(new Uint8Array(11)), b => (b % 36).toString(36)).join('');
+const pausa = ms => new Promise(listo => setTimeout(listo, ms));
+const plural = (n, uno, varios) => n + ' ' + (n === 1 ? uno : varios);
+const sinMovimiento = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- Conversación con Apps Script ---------- */
+
+// El cuerpo va como texto plano a propósito: con application/json el navegador pediría permiso CORS antes
+// de cada envío y Apps Script no sabe responder esa consulta previa.
+async function api(datos) {
+  const corte = new AbortController();
+  const tope = setTimeout(() => corte.abort(), 25000);
+  try {
+    const opciones = { signal: corte.signal, credentials: 'omit', cache: 'no-store' };
+    const r = datos.accion
+      ? await fetch(API, { ...opciones, method: 'POST', body: JSON.stringify(datos) })
+      : await fetch(API + '?' + new URLSearchParams(datos), opciones);
+    const j = await r.json();
+    if (!j.ok) throw Object.assign(new Error(j.error), { definitivo: !j.reintentar, codigo: j.codigo });
+    return j;
+  } finally {
+    clearTimeout(tope);
+  }
+}
+
+// Reintenta las fallas pasajeras (sin señal, Google saturado). Los rechazos con motivo no se repiten.
+async function apiInsistente(datos) {
+  for (let intento = 0; ; intento++) {
+    try {
+      return await api(datos);
+    } catch (e) {
+      if (e.definitivo || intento === 3) throw e;
+      await pausa(1000 * 2 ** intento + Math.random() * 1500);
+    }
+  }
+}
+
+/* ---------- Estado que comparten las tres vistas ---------- */
+
+const porMesa = {};      // último estado recibido de cada mesa
+let mesaId = '';         // vacío: la mesa por defecto, según el servidor
+let estado = null;       // el de la mesa que se está viendo
+let vista = null;
+let turno = 0;
+let fallas = 0;
+let reloj = null;
+
+const conexion = h('div', { class: 'conexion', role: 'status', hidden: true });
+
+async function consultar() {
+  clearTimeout(reloj);
+  const este = ++turno; // si parte otra consulta (cambio de mesa, vuelta a la pestaña), esta respuesta se descarta
+  try {
+    const nuevo = await vista.pedir(mesaId);
+    if (este !== turno) return;
+    fallas = 0;
+    recibir(nuevo);
+  } catch (e) {
+    if (este !== turno) return;
+    if (e.codigo === 'clave') return vista.sinClave(e.message);
+    fallas++;
+  }
+  conexion.hidden = fallas < (estado ? 2 : 1);
+  conexion.textContent = estado ? 'Sin conexión por ahora. Se muestra lo último que llegó.' : 'No se pudieron cargar las preguntas. Reintentando…';
+  agendar();
+}
+
+function agendar() {
+  clearTimeout(reloj);
+  if (document.hidden) return;
+  const base = vista.cada || (estado && estado.cada) || 12;
+  // El azar reparte las consultas para que no lleguen todas juntas; ante fallas se espacian hasta un minuto.
+  reloj = setTimeout(consultar, 1000 * Math.min(60, base * 2 ** Math.min(fallas, 4)) * (.85 + Math.random() * .3));
+}
+
+function recibir(nuevo) {
+  const previo = porMesa[nuevo.mesa];
+  if (!previo || nuevo.hecho >= previo.hecho) porMesa[nuevo.mesa] = nuevo;
+  estado = porMesa[nuevo.mesa];
+  mesaId = nuevo.mesa;
+  if (nuevo.hecho > votos.confirmado.t) votos.contados = new Set(votos.confirmado.ids);
+  soltarParches();
+  pintar();
+}
+
+function irAMesa(id) {
+  if (id === mesaId) return;
+  mesaId = id;
+  estado = porMesa[id] || { ...estado, mesa: id, preguntas: null };
+  pintar(true);
+  consultar();
+}
+
+function pintar(forzarOrden) {
+  if (!estado) return;
+  const fechas = [...new Set(estado.mesas.map(m => m.fecha))];
+  document.body.dataset.dia = fechas.indexOf(mesaActual().fecha) % 2;
+  document.body.classList.remove('cargando');
+  animarCambios(() => vista.pintar(forzarOrden));
+}
+
+const mesaActual = () => estado.mesas.find(m => m.id === estado.mesa) || estado.mesas[0];
+
+const abiertaEl = new Date().toDateString();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(reloj);
+    votos.despedida();
+  } else if (new Date().toDateString() !== abiertaEl) {
+    location.reload(); // quedó abierta desde ayer: que parta en la mesa de hoy
+  } else if (vista) {
+    consultar();
+  }
+});
+addEventListener('hashchange', () => location.reload());
+
+/* ---------- Cambios de moderación que aún no confirma el servidor ----------
+ * Se aplican encima de cada estado que llega, hasta que el servidor los trae incluidos. Así quien modera ve su cambio al
+ * instante, y también la pantalla de la sala si está abierta en el mismo navegador (se avisan por BroadcastChannel).
+ */
+
+const parches = new Map(); // id de pregunta → { mesa, estado, hasta }
+const canal = 'BroadcastChannel' in window ? new BroadcastChannel('encuentro') : null;
+
+// Las preguntas de la mesa que se está viendo, con los parches puestos.
+const preguntas = () => (estado.preguntas || []).map(p => (parches.has(p.id) ? { ...p, estado: parches.get(p.id).estado } : p));
+
+function parchar(id, nuevo, ms) {
+  const poner = (cual, valor) => parches.set(cual, { mesa: estado.mesa, estado: valor, hasta: Date.now() + ms });
+  // Una sola en pantalla: la que estaba pasa a respondida, igual que en el servidor.
+  if (nuevo === 'en pantalla') preguntas().filter(p => p.estado === nuevo && p.id !== id).forEach(p => poner(p.id, 'respondida'));
+  poner(id, nuevo);
+}
+
+function soltarParches() {
+  const reales = new Map((estado.preguntas || []).map(p => [p.id, p.estado]));
+  parches.forEach((parche, id) => {
+    const confirmado = parche.mesa === estado.mesa && (!reales.has(id) || reales.get(id) === parche.estado);
+    if (confirmado || Date.now() > parche.hasta) parches.delete(id);
+  });
+}
+
+if (canal) {
+  canal.onmessage = ({ data }) => {
+    if (!estado || data.mesa !== estado.mesa) return;
+    if (data.deshacer) parches.clear();
+    else parchar(data.id, data.estado, 30000); // las órdenes se guardan de a una: varias seguidas tardan
+    pintar();
+  };
+}
+
+/* ---------- Votos ----------
+ * Viven en el teléfono y se envía siempre la lista completa, apenas tocan. Si tocan varias seguidas, las que caen mientras
+ * va un envío salen juntas en el siguiente.
+ * Mientras el servidor no los haya contado, se suman aquí para que el número responda al instante.
+ */
+
+const persona = leer('persona') || nuevoId();
+guardar('persona', persona);
+const mias = new Set(leer('mias', []));
+
+const votos = {
+  mios: new Set(leer('votos', [])),
+  confirmado: leer('confirmado', { ids: [], t: 0 }), // último envío que el servidor recibió
+  contados: new Set(),                               // los que ya vienen sumados en los totales
+  asiento: leer('asiento', 0),                       // dónde guarda el servidor los votos de este teléfono
+  reloj: null,
+  enviando: false,
+
+  total(p) {
+    return p.votos + (this.mios.has(p.id) ? 1 : 0) - (this.contados.has(p.id) ? 1 : 0);
+  },
+  alternar(id) {
+    if (!this.mios.delete(id)) this.mios.add(id);
+    guardar('votos', [...this.mios]);
+    this.programar();
+  },
+  sinEnviar() {
+    return [...this.mios].sort().join() !== [...this.confirmado.ids].sort().join();
+  },
+  // También hay que presentarse sin haber votado, para tomar asiento: así el servidor sabe cuántos teléfonos hay.
+  pendiente() {
+    return this.sinEnviar() || !this.asiento || Date.now() - this.confirmado.t > 5 * 3600 * 1000;
+  },
+  // Sale casi al tocar; mientras más teléfonos hay (y más espaciadas las consultas), espera hasta un segundo y algo para
+  // juntar varios toques en un solo envío.
+  programar(espera = (150 + 1000 * Math.min(1, ((estado ? estado.cada : 5) - 5) / 3)) * (1 + Math.random() / 2)) {
+    clearTimeout(this.reloj);
+    this.reloj = setTimeout(() => this.enviar(), espera);
+  },
+  async enviar() {
+    if (this.enviando || !this.pendiente()) return;
+    this.enviando = true;
+    try {
+      const ids = [...this.mios];
+      const r = await apiInsistente({ accion: 'votar', persona, asiento: this.asiento, ids });
+      this.asiento = r.asiento;
+      this.confirmado = { ids, t: r.t };
+      guardar('asiento', this.asiento);
+      guardar('confirmado', this.confirmado);
+      this.enviando = false;
+      if (this.sinEnviar()) this.programar();
+      else agendar(); // este envío reemplaza a la consulta que venía
+    } catch (e) {
+      this.enviando = false;
+      this.programar(8000 + Math.random() * 12000);
+    }
+  },
+  // Si cierran la página justo después de votar, `keepalive` permite que este envío termine igual.
+  despedida() {
+    if (!this.sinEnviar()) return;
+    const body = JSON.stringify({ accion: 'votar', persona, asiento: this.asiento, ids: [...this.mios] });
+    fetch(API, { method: 'POST', body, keepalive: true, credentials: 'omit' }).catch(() => {});
+  },
+};
+
+/* ---------- Movimiento ----------
+ * Cada pregunta conserva su identidad (data-id) de una actualización a la siguiente: la que cambia de lugar o de tamaño
+ * se desliza desde donde estaba, la nueva aparece, la que se va se desvanece y el número que cambia da un salto.
+ */
+
+const mover = (e, cuadros, duration) => (sinMovimiento ? null : e.animate(cuadros, { duration, easing: 'cubic-bezier(.2, .7, .2, 1)' }));
+let yaPinto = false;
+
+function animarCambios(cambio) {
+  const medir = () => new Map([...document.querySelectorAll('main [data-id]')].map(e => {
+    const texto = e.querySelector('.texto');
+    return [e.dataset.id, { e, caja: e.getBoundingClientRect(), texto: texto.getBoundingClientRect(), letra: parseFloat(getComputedStyle(texto).fontSize) }];
+  }));
+  const antes = medir();
+  cambio();
+  if (yaPinto && !sinMovimiento && !document.hidden) {
+    const despues = medir();
+    despues.forEach((b, id) => {
+      const a = antes.get(id);
+      if (!a || !a.caja.height) {
+        mover(b.e, [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], 450);
+        return;
+      }
+      // El texto parte exactamente donde estaba, también si pasa de la lista a la pregunta grande.
+      const s = a.letra / b.letra;
+      const x = a.texto.left - b.caja.left - s * (b.texto.left - b.caja.left);
+      const y = a.texto.top - b.caja.top - s * (b.texto.top - b.caja.top);
+      if (s === 1 && Math.abs(x) < 1 && Math.abs(y) < 1) return;
+      const fijo = { transformOrigin: '0 0', zIndex: y > 0 ? 2 : 1 }; // la que sube pasa por encima
+      mover(b.e, [{ ...fijo, transform: `translate(${x}px, ${y}px) scale(${s})` }, { ...fijo, transform: 'none' }], 550);
+    });
+    antes.forEach((a, id) => {
+      if (despues.has(id) || a.e.isConnected || !a.caja.height) return;
+      const main = document.querySelector('main:not([hidden])');
+      delete a.e.dataset.id;
+      a.e.style.cssText = `position: fixed; margin: 0; left: ${a.caja.left}px; top: ${a.caja.top}px; width: ${a.caja.width}px; pointer-events: none`;
+      main.append(a.e);
+      mover(a.e, [{ opacity: 1 }, { opacity: 0, transform: 'scale(.97)' }], 260).onfinish = () => a.e.remove();
+    });
+  }
+  yaPinto = true;
+}
+
+// Cambia un número y le da un salto (a `quien`) si antes mostraba otro. Devuelve true si subió.
+function ponerCifra(e, n, quien = e) {
+  const previo = e.textContent;
+  if (previo === String(n)) return false;
+  e.textContent = n;
+  if (previo === '') return false;
+  mover(quien, [{ transform: 'none' }, { transform: `scale(${n > Number(previo) ? 1.28 : .82})` }, { transform: 'none' }], 420);
+  return n > Number(previo);
+}
+
+function ponerTexto(e, texto) {
+  if (e.textContent === texto) return;
+  const habia = e.textContent;
+  e.textContent = texto;
+  if (habia) mover(e, [{ opacity: 0 }, { opacity: 1 }], 350);
+}
+
+/* ---------- Piezas ---------- */
+
+const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+
+function pintarMesas(nav) {
+  const firma = JSON.stringify(estado.mesas.map(m => [m.id, m.fecha, m.hora, m.nombre]));
+  if (nav.firma !== firma) {
+    nav.firma = firma;
+    nav.classList.toggle('varias', estado.mesas.length > new Set(estado.mesas.map(m => m.fecha)).size);
+    nav.replaceChildren(...estado.mesas.map(m => {
+      const [a, mes, d] = m.fecha.split('-').map(Number);
+      return h('button', { type: 'button', 'data-mesa': m.id, onclick: () => irAMesa(m.id) },
+        h('b', {}, String(d).padStart(2, '0')),
+        h('span', {}, DIAS[new Date(a, mes - 1, d).getDay()] + ', ' + m.hora, h('br'), m.nombre));
+    }));
+  }
+  for (const b of nav.children) {
+    if (b.dataset.mesa === estado.mesa) b.setAttribute('aria-current', 'true');
+    else b.removeAttribute('aria-current');
+  }
+}
+
+function pie(p, mostrarMia) {
+  const esPersona = mesaActual().charlas.some(c => c.expositor === p.para);
+  return h('p', { class: 'pie' },
+    p.para && h('span', { class: 'para' }, (esPersona ? 'Para ' : 'Sobre ') + p.para),
+    p.autor && h('span', {}, 'De ' + p.autor),
+    mostrarMia && mias.has(p.id) && h('span', { class: 'mia' }, 'Tu pregunta'));
+}
+
+const porVotos = (a, b) => votos.total(b) - votos.total(a) || a.hora - b.hora;
+const porVotosDelServidor = (a, b) => b.votos - a.votos || a.hora - b.hora;
+const porHora = (a, b) => b.hora - a.hora;
+
+// La lista no se reordena mientras alguien la está tocando o recorriendo, para que nadie vote por la pregunta equivocada.
+let ultimoToque = 0;
+for (const evento of ['pointerdown', 'scroll', 'keydown']) {
+  addEventListener(evento, () => { ultimoToque = Date.now(); }, { passive: true, capture: true });
+}
+const quieta = () => Date.now() - ultimoToque > 3500;
+
+// Pone `lista` al día reutilizando los elementos que ya existen.
+function sincronizar(lista, preguntas, comparar, crear, actualizar, forzarOrden) {
+  const previos = new Map([...lista.children].map((li, i) => [li.dataset.id, { li, i }]));
+  const orden = preguntas.slice().sort(comparar);
+  if (!forzarOrden && !quieta()) {
+    const lugar = p => (previos.has(p.id) ? previos.get(p.id).i : Infinity);
+    orden.sort((a, b) => (lugar(a) === lugar(b) ? 0 : lugar(a) - lugar(b)));
+  }
+  const siguen = new Set(orden.map(p => p.id));
+  previos.forEach(({ li }, id) => { if (!siguen.has(id)) li.remove(); });
+  orden.forEach((p, i) => {
+    const li = previos.has(p.id) ? previos.get(p.id).li : crear(p);
+    li.dataset.id = p.id;
+    actualizar(li, p);
+    if (lista.children[i] !== li) lista.insertBefore(li, lista.children[i] || null);
+  });
+}
+
+/* ---------- Vista: público ---------- */
+
+function publico() {
+  let orden = porVotos;
+  let enEspera = []; // preguntas propias ya aceptadas que el próximo estado aún no trae
+  let charlasPintadas = '';
+
+  const evento = h('p', { class: 'evento' });
+  const nav = h('nav', { class: 'mesas', 'aria-label': 'Mesas' });
+  const titulo = h('h1');
+  const modera = h('p', { class: 'modera' });
+
+  const texto = h('textarea', { id: 'texto', class: 'campo', rows: 2, required: true, minlength: 8, placeholder: 'Una idea por pregunta, para que se lea bien en pantalla', onfocus: desplegar, oninput: () => { aviso.hidden = true; contar(); } });
+  const para = h('select', { class: 'campo' });
+  const autor = h('input', { class: 'campo', maxlength: 60, autocomplete: 'name', value: leer('autor', '') });
+  const cuenta = h('output');
+  const boton = h('button', { class: 'principal' }, 'Enviar pregunta');
+  const extra = h('div', { class: 'extra', hidden: true },
+    h('label', {}, '¿Para quién es?', para),
+    h('label', {}, 'Tu nombre (opcional)', autor),
+    h('div', { class: 'enviar' }, cuenta, boton));
+  const aviso = h('p', { class: 'aviso', role: 'status', hidden: true });
+  const formulario = h('form', { class: 'redactar', onsubmit: enviar }, h('label', { for: 'texto' }, 'Haz tu pregunta'), texto, extra, aviso);
+  const cerrada = h('p', { class: 'redactar', hidden: true }, 'Esta mesa ya no recibe preguntas nuevas. Puedes seguir votando.');
+
+  const total = h('h2');
+  const botonesOrden = [['Más votadas', porVotos], ['Recientes', porHora]].map(([nombre, criterio]) =>
+    h('button', { type: 'button', onclick: () => { orden = criterio; pintar(true); } }, nombre));
+  const cajaOrden = h('div', { class: 'orden', role: 'group', 'aria-label': 'Orden' }, ...botonesOrden);
+  const pista = h('p', { class: 'pista' });
+  const lista = h('ol', { class: 'lista' });
+  const respondidas = h('ol');
+  const tituloRespondidas = h('summary');
+  const cajaRespondidas = h('details', { hidden: true }, tituloRespondidas, respondidas);
+
+  document.body.prepend(h('main', { class: 'publico' },
+    h('div', { class: 'cielo' }, anillos()), evento, nav, titulo, modera, formulario, cerrada,
+    h('div', { class: 'cinta' }, total, cajaOrden),
+    pista, lista, cajaRespondidas));
+  contar();
+  if (votos.pendiente()) votos.programar(votos.sinEnviar() ? 500 : Math.random() * 5000);
+
+  function desplegar() {
+    if (!extra.hidden) return;
+    extra.hidden = false;
+    mover(extra, [{ height: '0px', opacity: 0, overflow: 'hidden' }, { height: extra.offsetHeight + 'px', opacity: 1, overflow: 'hidden' }], 320);
+  }
+
+  function contar() {
+    const maximo = (estado && estado.maximo) || 300;
+    texto.maxLength = maximo;
+    cuenta.textContent = texto.value.length + ' de ' + maximo;
+  }
+
+  async function enviar(e) {
+    e.preventDefault();
+    const pregunta = { id: nuevoId(), mesa: estado.mesa, texto: texto.value.replace(/\s+/g, ' ').trim(), para: para.value, autor: autor.value.trim() };
+    guardar('autor', pregunta.autor);
+    boton.disabled = true;
+    boton.textContent = 'Enviando…';
+    try {
+      const r = await apiInsistente({ accion: 'preguntar', persona, ...pregunta });
+      mias.add(pregunta.id);
+      guardar('mias', [...mias]);
+      texto.value = '';
+      para.value = '';
+      contar();
+      if (r.estado === 'visible') {
+        avisar('Pregunta enviada. Ya está en la lista.');
+        enEspera.push({ ...pregunta, votos: 0, estado: 'visible', hora: Date.now() });
+        pintar(true);
+        const li = lista.querySelector(`[data-id="${pregunta.id}"]`);
+        if (li) li.scrollIntoView({ block: 'center', behavior: sinMovimiento ? 'auto' : 'smooth' });
+      } else {
+        avisar('Pregunta enviada. Aparecerá en la lista cuando la organización la apruebe.');
+      }
+    } catch (error) {
+      avisar(error.definitivo ? error.message : 'No se pudo enviar. Tu pregunta sigue escrita: inténtalo de nuevo en unos segundos.', true);
+    }
+    boton.disabled = false;
+    boton.textContent = 'Enviar pregunta';
+  }
+
+  function avisar(mensaje, esError) {
+    aviso.hidden = false;
+    aviso.className = esError ? 'aviso error' : 'aviso';
+    aviso.textContent = mensaje;
+    mover(aviso, [{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], 300);
+  }
+
+  function crear(p) {
+    const n = h('b');
+    const palabra = h('span');
+    const voto = h('button', { type: 'button', class: 'voto', onclick: () => {
+      votos.alternar(p.id);
+      voto.classList.remove('pulso');
+      if (votos.mios.has(p.id)) requestAnimationFrame(() => voto.classList.add('pulso'));
+      pintar();
+      setTimeout(pintar, 3700); // reordena cuando la lista vuelve a quedar quieta
+    } }, n, palabra);
+    const li = h('li', {}, voto, h('div', {}, h('p', { class: 'ahora' }, 'En pantalla ahora'), h('p', { class: 'texto' }, p.texto), pie(p, true)));
+    li.partes = { n, palabra, voto, ahora: li.querySelector('.ahora'), texto: li.querySelector('.texto') };
+    return li;
+  }
+  function actualizar(li, p) {
+    const { n, palabra, voto, ahora, texto } = li.partes;
+    const mio = votos.mios.has(p.id);
+    const cuantos = votos.total(p);
+    ponerCifra(n, cuantos);
+    palabra.textContent = p.estado === 'respondida' ? '' : mio ? 'Votaste' : 'Votar';
+    voto.disabled = p.estado === 'respondida';
+    voto.setAttribute('aria-pressed', mio);
+    voto.setAttribute('aria-label', `Votar por: ${p.texto} (${plural(cuantos, 'voto', 'votos')})`);
+    ahora.hidden = p.estado !== 'en pantalla';
+    li.classList.toggle('actual', p.estado === 'en pantalla');
+    if (texto.textContent !== p.texto) texto.textContent = p.texto; // corregida desde la planilla
+  }
+
+  return {
+    pedir: mesa => api({ mesa }),
+    pintar(forzarOrden) {
+      const mesa = mesaActual();
+      document.title = 'Preguntas para la mesa: ' + mesa.titulo;
+      evento.textContent = estado.evento;
+      pintarMesas(nav);
+      ponerTexto(titulo, mesa.titulo);
+      modera.textContent = mesa.modera ? 'Modera ' + mesa.modera : '';
+      modera.hidden = !mesa.modera;
+      formulario.hidden = !mesa.abierta;
+      cerrada.hidden = mesa.abierta;
+
+      const charlas = JSON.stringify(mesa.charlas);
+      if (charlas !== charlasPintadas) { // solo si cambian, para no borrar lo que la persona ya eligió
+        charlasPintadas = charlas;
+        para.replaceChildren(h('option', { value: '' }, 'Toda la mesa'), ...mesa.charlas.map(c =>
+          h('option', { value: c.expositor || c.tema }, c.expositor ? `${c.expositor} (${c.tema})` : c.tema)));
+      }
+
+      botonesOrden[0].setAttribute('aria-pressed', orden === porVotos);
+      botonesOrden[1].setAttribute('aria-pressed', orden === porHora);
+      cajaOrden.hidden = !estado.preguntas || estado.preguntas.length < 2;
+      if (!estado.preguntas) {
+        total.textContent = 'Cargando preguntas…';
+        pista.textContent = '';
+        lista.replaceChildren();
+        cajaRespondidas.hidden = true;
+        return;
+      }
+
+      const llegaron = new Set(estado.preguntas.map(p => p.id));
+      enEspera = enEspera.filter(p => !llegaron.has(p.id));
+      const todas = preguntas().concat(enEspera.filter(p => p.mesa === estado.mesa)).filter(p => p.estado !== 'oculta');
+      const activas = todas.filter(p => p.estado !== 'respondida');
+      const listas = todas.filter(p => p.estado === 'respondida');
+      const enCursoPrimero = (a, b) => (b.estado === 'en pantalla') - (a.estado === 'en pantalla') || orden(a, b);
+
+      total.textContent = activas.length ? plural(activas.length, 'pregunta', 'preguntas') : 'Aún no hay preguntas';
+      pista.textContent = !activas.length ? (mesa.abierta ? 'Escribe la primera.' : '')
+        : votos.mios.size ? '' : 'Toca el círculo para votar por las que quieres escuchar.';
+      sincronizar(lista, activas, enCursoPrimero, crear, actualizar, forzarOrden);
+      sincronizar(respondidas, listas, porVotos, crear, actualizar, forzarOrden);
+      tituloRespondidas.textContent = 'Ya respondidas (' + listas.length + ')';
+      cajaRespondidas.hidden = !listas.length;
+    },
+  };
+}
+
+const SVG = (etiqueta, props, ...hijos) => {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', etiqueta);
+  for (const [k, v] of Object.entries(props)) e.setAttribute(k, v);
+  e.append(...hijos);
+  return e;
+};
+const anillo = (r, trazo) => SVG('circle', { cx: 50, cy: 50, r, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.1, 'stroke-dasharray': trazo, 'stroke-linecap': 'round' });
+
+function anillos() {
+  const s = SVG('svg', { viewBox: '0 0 100 100', class: 'anillos', 'aria-hidden': 'true' });
+  [[14, 'none'], [20, '.1 2.6'], [26, 'none'], [32, '.1 3.4'], [38, '5 2.5'], [45, '.1 4']].forEach(([r, t]) => {
+    const c = anillo(r, t);
+    c.setAttribute('stroke-width', .7);
+    s.append(c);
+  });
+  return s;
+}
+
+/* ---------- Vista: pantalla de la sala ---------- */
+
+function pantalla() {
+  const enlace = location.origin + location.pathname.replace(/index\.html$/, '');
+  let maximo = 1; // votos de la primera de la lista
+
+  const nav = h('nav', { class: 'mesas', 'aria-label': 'Mesas' });
+  const titulo = h('h1');
+  const curso = h('section', { class: 'en-curso', hidden: true });
+  const siguen = h('p', { class: 'siguen', hidden: true }, 'Siguen en la lista');
+  const lista = h('ol', { class: 'lista' });
+  const invitacion = h('p', { class: 'invitacion', hidden: true }, 'Escanea el código y deja la primera pregunta para la mesa.');
+  const cuerpo = h('div', { class: 'cuerpo' }, curso, siguen, lista, invitacion);
+  const qr = h('div', { class: 'qr', hidden: true });
+  const totales = h('p');
+
+  document.body.prepend(h('main', { class: 'pantalla' },
+    h('header', {}, nav, titulo),
+    cuerpo,
+    h('aside', { class: 'unirse' }, qr, h('strong', {}, 'Pregunta y vota desde tu teléfono'),
+      h('p', { class: 'enlace' }, ...enlace.replace(/^https?:\/\//, '').replace(/\/$/, '').split('/').flatMap((t, i) => (i ? ['/', h('wbr'), t] : [t]))), totales)));
+
+  // Si esta librería no carga, queda la dirección escrita debajo.
+  document.head.append(h('script', {
+    src: 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js',
+    integrity: 'sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k', crossorigin: 'anonymous',
+    onload: () => {
+      const codigo = qrcode(0, 'M');
+      codigo.addData(enlace);
+      codigo.make();
+      qr.innerHTML = codigo.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+      qr.hidden = false;
+      mover(qr, [{ opacity: 0 }, { opacity: 1 }], 400);
+    },
+  }));
+
+  // Que el computador no se duerma en plena mesa.
+  const despierta = () => { if (!document.hidden && navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {}); };
+  document.addEventListener('visibilitychange', despierta);
+  despierta();
+  addEventListener('resize', () => pintar());
+
+  function crear(p) {
+    const cifra = SVG('text', { x: 50, y: 51 });
+    const centro = SVG('g', { class: 'centro' }, SVG('circle', { cx: 50, cy: 50, r: 29, fill: 'currentColor', stroke: '#f4f4f2', 'stroke-width': 3 }), cifra);
+    const onda = SVG('circle', { class: 'onda', cx: 50, cy: 50, r: 31, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5 });
+    const aros = ['.1 3.6', '6 3', '.1 4.4'].map((trazo, i) => anillo(37 + i * 6, trazo));
+    const nodo = SVG('svg', { viewBox: '0 0 100 100', class: 'nodo', role: 'img' }, onda, ...aros, centro);
+    const texto = h('p', { class: 'texto' });
+    const li = h('li', {}, nodo, h('div', {}, texto, pie(p)));
+    li.partes = { cifra, centro, onda, aros, nodo, texto };
+    return li;
+  }
+  function actualizar(li, p) {
+    const { cifra, centro, onda, aros, nodo, texto } = li.partes;
+    if (ponerCifra(cifra, p.votos, centro)) mover(onda, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(1.8)' }], 900);
+    cifra.style.fontSize = p.votos > 99 ? '22px' : '';
+    // Más anillos mientras más votos tiene respecto de la primera.
+    const cuantos = p.votos ? 1 + Math.round(2 * p.votos / maximo) : 0;
+    aros.forEach((aro, i) => { aro.style.opacity = i < cuantos ? 1 : 0; });
+    nodo.setAttribute('aria-label', plural(p.votos, 'voto', 'votos'));
+    if (texto.textContent !== p.texto) texto.textContent = p.texto;
+  }
+
+  return {
+    cada: .2, // una consulta tras otra: es un solo computador
+    pedir: mesa => api({ mesa, rapido: 1 }),
+    pintar() {
+      const mesa = mesaActual();
+      document.title = 'Pantalla: ' + mesa.titulo;
+      pintarMesas(nav);
+      ponerTexto(titulo, mesa.titulo);
+      const todas = preguntas();
+      const actual = todas.find(p => p.estado === 'en pantalla');
+      const cola = todas.filter(p => p.estado === 'visible').sort(porVotosDelServidor).slice(0, 8);
+      maximo = Math.max(1, ...cola.map(p => p.votos));
+
+      curso.hidden = !actual;
+      if (!actual) {
+        delete curso.dataset.id;
+      } else if (curso.dataset.id !== actual.id) {
+        const largo = actual.texto.length;
+        curso.dataset.id = actual.id;
+        curso.style.setProperty('--talla', largo < 90 ? '5vw' : largo < 160 ? '4.1vw' : largo < 230 ? '3.4vw' : '3vw');
+        curso.replaceChildren(h('p', { class: 'texto' }, actual.texto), pie(actual));
+      }
+      cuerpo.classList.toggle('con-curso', Boolean(actual));
+      siguen.hidden = !actual || !cola.length;
+      invitacion.hidden = Boolean(actual) || cola.length > 0 || !estado.preguntas;
+
+      sincronizar(lista, cola, porVotosDelServidor, crear, actualizar, true);
+      // Solo se ven las que caben enteras.
+      const fondo = lista.offsetTop + lista.clientHeight + 1;
+      for (const li of lista.children) li.classList.toggle('fuera', li.offsetTop + li.offsetHeight > fondo);
+
+      const visibles = todas.filter(p => p.estado !== 'oculta');
+      const suma = visibles.reduce((s, p) => s + p.votos, 0);
+      totales.textContent = visibles.length ? plural(visibles.length, 'pregunta', 'preguntas') + ' y ' + plural(suma, 'voto', 'votos') : '';
+    },
+  };
+}
+
+/* ---------- Vista: moderación ---------- */
+
+function moderar() {
+  let clave = leer('clave', '');
+  let recepcion = null;        // lo recién elegido en "Recibir preguntas nuevas", hasta que el servidor lo confirme
+  let cola = Promise.resolve(); // las órdenes salen de a una, en el orden en que se dieron
+
+  const nav = h('nav', { class: 'mesas', 'aria-label': 'Mesas' });
+  const recibe = h('input', { type: 'checkbox', onchange: () => {
+    recepcion = { mesa: estado.mesa, abierta: recibe.checked };
+    ordenar({ accion: 'recibir', ...recepcion }, () => { recepcion = null; });
+  } });
+  const aviso = h('p', { class: 'aviso error', role: 'status', hidden: true });
+  const GRUPOS = [
+    ['curso', 'En pantalla', p => p.estado === 'en pantalla', [['Respondida', 'respondida', true], ['Volver a la lista', 'visible']]],
+    ['revisar', 'Por revisar', p => p.estado === 'por revisar', [['Aprobar', 'visible', true], ['Ocultar', 'oculta']]],
+    ['espera', 'En la lista', p => p.estado === 'visible', [['Poner en pantalla', 'en pantalla', true], ['Respondida', 'respondida'], ['Ocultar', 'oculta']]],
+    ['respondidas', 'Respondidas', p => p.estado === 'respondida', [['Volver a la lista', 'visible']]],
+    ['ocultas', 'Ocultas', p => p.estado === 'oculta', [['Volver a la lista', 'visible']]],
+  ].map(([nombre, titulo, filtro, acciones]) => {
+    const encabezado = h('h2');
+    const lista = h('ol');
+    return { titulo, filtro, acciones, encabezado, lista, caja: h('section', { class: 'grupo ' + nombre }, encabezado, lista) };
+  });
+  const panel = h('main', { class: 'moderar', hidden: true },
+    h('h1', {}, 'Moderación'), nav,
+    h('div', { class: 'barra' }, h('label', {}, recibe, 'Recibir preguntas nuevas'),
+      h('a', { href: location.pathname + '#pantalla', target: '_blank', rel: 'noopener' }, 'Abrir la pantalla para proyectar')),
+    aviso, ...GRUPOS.map(g => g.caja));
+
+  const campo = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const motivo = h('p', { class: 'aviso' });
+  const entrada = h('form', { class: 'entrar', onsubmit: e => {
+    e.preventDefault();
+    clave = campo.value.trim();
+    motivo.className = 'aviso';
+    motivo.textContent = 'Revisando…';
+    consultar();
+  } }, h('h1', {}, 'Moderación'), h('label', {}, 'Clave de moderación', campo), motivo, h('button', { class: 'principal' }, 'Entrar'));
+  document.body.prepend(entrada, panel);
+
+  // El cambio se ve al instante aquí y en la pantalla (si está en este mismo navegador), y se guarda por detrás.
+  function marcar(id, destino) {
+    const mesa = estado.mesa;
+    parchar(id, destino, 60000);
+    if (canal) canal.postMessage({ mesa, id, estado: destino });
+    pintar();
+    ordenar({ accion: 'marcar', mesa, id, estado: destino }, () => {
+      parches.clear();
+      if (canal) canal.postMessage({ mesa, deshacer: true });
+    });
+  }
+
+  function ordenar(datos, deshacer) {
+    aviso.hidden = true;
+    cola = cola.then(() => apiInsistente({ clave, ...datos })).then(nuevo => {
+      if (nuevo.mesa === mesaId) recibir(nuevo);
+    }, e => {
+      deshacer();
+      if (e.codigo === 'clave') return sinClave(e.message);
+      aviso.hidden = false;
+      aviso.textContent = e.definitivo ? e.message : 'No se pudo guardar el último cambio. Inténtalo de nuevo.';
+      pintar();
+    });
+  }
+
+  function sinClave(mensaje) {
+    guardar('clave', '');
+    entrada.hidden = false;
+    panel.hidden = true;
+    document.body.classList.remove('cargando');
+    motivo.className = mensaje ? 'aviso error' : 'aviso';
+    motivo.textContent = mensaje || 'Está en la pestaña Config de la planilla.';
+    campo.focus();
+  }
+
+  return {
+    cada: 2.5,
+    sinClave,
+    pedir: mesa => (clave ? api({ accion: 'moderacion', clave, mesa }) : Promise.reject(Object.assign(new Error(''), { codigo: 'clave' }))),
+    pintar(forzarOrden) {
+      guardar('clave', clave);
+      entrada.hidden = true;
+      panel.hidden = false;
+      document.title = 'Moderación';
+      pintarMesas(nav);
+      const { abierta } = mesaActual();
+      if (recepcion && (recepcion.mesa !== estado.mesa || recepcion.abierta === abierta)) recepcion = null;
+      recibe.checked = recepcion ? recepcion.abierta : abierta;
+
+      const todas = preguntas();
+      for (const g of GRUPOS) {
+        const suyas = todas.filter(g.filtro);
+        g.caja.hidden = !suyas.length;
+        g.encabezado.textContent = suyas.length > 1 ? `${g.titulo} (${suyas.length})` : g.titulo;
+        sincronizar(g.lista, suyas, porVotosDelServidor,
+          p => h('li', {}, h('b'), h('div', {}, h('p', { class: 'texto' }), pie(p)),
+            h('div', { class: 'acciones' }, ...g.acciones.map(([nombre, destino, principal]) =>
+              h('button', { type: 'button', class: principal ? 'clave' : null, onclick: () => {
+                if (Date.now() - document.querySelector(`.moderar [data-id="${p.id}"]`).movida > 400) marcar(p.id, destino);
+              } }, nombre)))),
+          (li, p) => {
+            ponerCifra(li.firstChild, p.votos);
+            li.querySelector('.texto').textContent = p.texto;
+          }, forzarOrden);
+      }
+      // Si una fila se corrió recién, su próximo toque no vale: quizás iba para la pregunta que estaba ahí antes.
+      for (const li of panel.querySelectorAll('li')) {
+        if (li.altura !== li.offsetTop) li.movida = Date.now();
+        li.altura = li.offsetTop;
+      }
+    },
+  };
+}
+
+/* ---------- Inicio ---------- */
+
+if (!/^https?:\/\//.test(API)) {
+  document.body.prepend(h('main', { class: 'publico' }, h('h1', {}, 'Falta conectar la página'),
+    h('p', { class: 'modera' }, 'Abre index.html, busca la línea «const API» al principio y pega ahí la URL de Apps Script que termina en /exec.')));
+} else {
+  vista = ({ '#pantalla': pantalla, '#moderar': moderar }[location.hash] || publico)();
+  document.body.append(conexion);
+  document.body.classList.add('cargando');
+  consultar();
+}
+</script>
+</body>
+</html>
