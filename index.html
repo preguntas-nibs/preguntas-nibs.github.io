@@ -632,6 +632,8 @@ function publico() {
     const maximo = (estado && estado.maximo) || 300;
     texto.maxLength = maximo;
     cuenta.textContent = texto.value.length + ' de ' + maximo;
+    texto.style.height = 'auto'; // el cuadro crece con la pregunta, para verla entera mientras se escribe
+    if (texto.scrollHeight) texto.style.height = texto.scrollHeight + 2 + 'px';
   }
 
   async function enviar(e) {
